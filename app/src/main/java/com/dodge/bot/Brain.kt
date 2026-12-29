@@ -10,17 +10,18 @@ class Brain {
     // ===== 튜닝 값 (영상 측정치) =====
     private val A = 0.69f        // 관성: 30fps 한 프레임 뒤 남는 속도
     private val K = 0.021f       // 목표 위치로 당기는 힘
-    private val BOOST = 2.2f     // 관성을 이기려고 목표를 더 멀리 주는 배율
+    private val BOOST = 1.9f     // 관성을 이기려고 목표를 더 멀리 주는 배율
     private val LATENCY = 0.1f   // 조작 지연(초)
-    private val HALF = 60f       // 캐릭터+장애물 반폭. 스치면 키우기
+    private val HALF = 75f       // 캐릭터+장애물 반폭. 스치면 키우기
 
     private var lastX = -1f
     private var lastT = 0L
     private var vel = 0f          // px/초
     private var fall = 500f       // 낙하 속도 px/초 (실행 중 자동 측정)
     private var prev = IntArray(0)
+    private var goal = -1f        // 직전에 고른 위치 (왔다 갔다 방지)
 
-    fun reset() { lastX = -1f; vel = 0f; fall = 500f; prev = IntArray(0) }
+    fun reset() { lastX = -1f; vel = 0f; fall = 500f; prev = IntArray(0); goal = -1f }
 
     fun analyze(buf: ByteBuffer, row: Int, px: Int, w: Int, h: Int): Aim? {
         fun rgb(x: Int, y: Int, c: Int) = buf.get(y * row + x * px + c).toInt() and 255
@@ -72,6 +73,12 @@ class Brain {
             while (yy > up(920)) { if (solid(x, yy)) { low[i] = yy; break }; yy -= 3 }
         }
         if (prev.size == n) {
+            // 졸라맨 옆으로 내려와 화면에서 구분이 안 되는 장애물은 직전 위치로 계속 추적
+            for (i in 0 until n) {
+                if (prev[i] < 0 || abs(left + i * step - x0) > 50 * s) continue
+                val guess = prev[i] + (fall * dt).toInt()
+                if (guess > up(135) && guess < gy && low[i] < guess) low[i] = guess
+            }
             val d = (0 until n).filter { prev[it] >= 0 && low[it] - prev[it] in 3..(90 * s).toInt() }
                 .map { low[it] - prev[it] }.sorted()
             if (d.size >= 3) fall = fall * 0.9f + 0.1f * (d[d.size / 2] / dt).coerceIn(300f * s, 1500f * s)
@@ -81,6 +88,7 @@ class Brain {
         // 4) 후보 위치마다 관성 있는 움직임을 1초 미리 계산해 충돌 검사
         val half = HALF * s
         var best = x0; var bestCost = Float.MAX_VALUE
+        var keep = x0; var keepCost = Float.MAX_VALUE
         var c = left + 25 * s
         while (c <= right - 25 * s) {
             var x = x0; var v = vel / 30f
@@ -99,8 +107,12 @@ class Brain {
                 }
             }
             if (cost < bestCost) { bestCost = cost; best = c }
+            if (abs(c - goal) <= 8 * s && cost < keepCost) { keepCost = cost; keep = c }
             c += 16 * s
         }
+        // 확실히 더 나은 곳이 있을 때만 목표를 바꿈
+        if (keepCost <= bestCost + 2f) best = keep
+        goal = best
         val p = x0 + vel * LATENCY
         val cmd = (p + BOOST * (best - p)).coerceIn(left.toFloat(), right.toFloat())
         return Aim(cmd, x0, vel, (left + right) / 2f, gy + 295 * s, s, now)

@@ -2,13 +2,16 @@ package com.dodge.bot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.TextView
 import kotlin.math.abs
 
 class BotService : AccessibilityService() {
@@ -26,12 +29,31 @@ class BotService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         val box = LinearLayout(this)
+        val handle = TextView(this).apply {
+            text = " ✥ 이동 "; textSize = 18f; gravity = Gravity.CENTER
+            setTextColor(Color.WHITE); setBackgroundColor(Color.DKGRAY); setPadding(24, 24, 24, 24)
+        }
+        box.addView(handle)
         box.addView(Button(this).apply { text = "▶ 실행"; setOnClickListener { startBot() } })
         box.addView(Button(this).apply { text = "■ 종료"; setOnClickListener { stopBot() } })
         val lp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
-        lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        getSystemService(WindowManager::class.java).addView(box, lp)
+        lp.gravity = Gravity.BOTTOM or Gravity.START
+        val wm = getSystemService(WindowManager::class.java)
+        wm.addView(box, lp)
+        // "이동" 칸을 끌면 버튼 묶음이 따라옴
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
+        handle.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = startX + (e.rawX - downX).toInt()
+                    lp.y = startY - (e.rawY - downY).toInt()
+                    wm.updateViewLayout(box, lp)
+                }
+            }
+            true
+        }
         panel = box
     }
 
