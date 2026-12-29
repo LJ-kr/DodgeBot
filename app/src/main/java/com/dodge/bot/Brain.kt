@@ -58,7 +58,6 @@ class Brain {
                   else blobs.minByOrNull { abs((it.first + it.second) / 2f - lastX) }) ?: return null
         val x0 = (me.first + me.second) / 2f
         val now = System.nanoTime()
-        val now = System.nanoTime()
         val dt = ((now - lastT) / 1e9f).coerceIn(0.005f, 0.2f)
         if (lastX >= 0) vel = vel * 0.5f + 0.5f * (x0 - lastX) / dt
         lastX = x0; lastT = now
