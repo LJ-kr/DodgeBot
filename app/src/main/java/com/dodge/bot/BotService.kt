@@ -24,6 +24,7 @@ class BotService : AccessibilityService() {
 
     @Volatile var running = false
     @Volatile var aim: Aim? = null
+    @Volatile var recording = false
     private var fx = 0f
     private var fy = 0f
     private var down = false
@@ -38,14 +39,19 @@ class BotService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
-        val box = LinearLayout(this)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(this)
+        val bottom = LinearLayout(this)
+        box.addView(top); box.addView(bottom)
         val handle = TextView(this).apply {
             text = " ✥ 이동 "; textSize = 18f; gravity = Gravity.CENTER
             setTextColor(Color.WHITE); setBackgroundColor(Color.DKGRAY); setPadding(24, 24, 24, 24)
         }
-        box.addView(handle)
-        box.addView(Button(this).apply { text = "▶ 실행"; setOnClickListener { startBot() } })
-        box.addView(Button(this).apply { text = "■ 종료"; setOnClickListener { stopBot() } })
+        top.addView(handle)
+        top.addView(Button(this).apply { text = "▶ 실행"; setOnClickListener { startBot() } })
+        top.addView(Button(this).apply { text = "■ 종료"; setOnClickListener { stopBot() } })
+        bottom.addView(Button(this).apply { text = "● 녹화"; setOnClickListener { startRecord() } })
+        bottom.addView(Button(this).apply { text = "■ 녹화종료"; setOnClickListener { stopRecord() } })
         val lp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
         lp.gravity = Gravity.BOTTOM or Gravity.START
@@ -74,11 +80,27 @@ class BotService : AccessibilityService() {
             return
         }
         if (input == null) bindInput()
+        if (recording) stopRecord()
         aim = null; running = true
         if (!busy) tick()
     }
 
     fun stopBot() { running = false }
+
+    // 녹화: 내가 직접 플레이하는 동안 화면 상황을 기록 (Shizuku 필요 없음)
+    private fun startRecord() {
+        val cap = CaptureService.instance
+        if (cap == null) { Toast.makeText(this, "앱에서 화면 캡처 허용을 먼저 해주세요", Toast.LENGTH_LONG).show(); return }
+        if (recording) return
+        stopBot(); cap.startRecording(); recording = true
+        Toast.makeText(this, "녹화 시작: 직접 플레이하세요. 죽으면 바로 녹화종료", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun stopRecord() {
+        if (!recording) return
+        recording = false
+        CaptureService.instance?.finishRecording()
+    }
 
     private fun bindInput() {
         Shizuku.bindUserService(
