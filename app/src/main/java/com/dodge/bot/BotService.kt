@@ -1,10 +1,14 @@
 package com.dodge.bot
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Path
 import android.graphics.PixelFormat
+import android.os.IBinder
+import android.os.RemoteException
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -12,6 +16,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import rikka.shizuku.Shizuku
 import kotlin.math.abs
 
 class BotService : AccessibilityService() {
@@ -21,8 +27,15 @@ class BotService : AccessibilityService() {
     @Volatile var aim: Aim? = null
     private val GAIN = 1.0f   // 손가락 1px당 졸라맨 목표 이동량
     private var target = 0f   // 게임 속 목표 위치 추정값
-    private var stroke: GestureDescription.StrokeDescription? = null
     private var fx = 0f
+    private var fy = 0f
+    private var down = false
+    private var downTime = 0L
+    @Volatile private var input: IInput? = null
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, b: IBinder?) { input = IInput.Stub.asInterface(b) }
+        override fun onServiceDisconnected(name: ComponentName?) { input = null; down = false }
+    }
     private var busy = false
     private var panel: LinearLayout? = null
 
@@ -59,45 +72,58 @@ class BotService : AccessibilityService() {
 
     fun startBot() {
         if (running) return
-        aim = null; stroke = null; running = true
+        if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "Shizuku 실행과 권한 허용을 먼저 해주세요", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (input == null) bindInput()
+        aim = null; running = true
         if (!busy) tick()
     }
 
     fun stopBot() { running = false }
 
+    private fun bindInput() {
+        Shizuku.bindUserService(
+            Shizuku.UserServiceArgs(ComponentName(packageName, InputService::class.java.name))
+                .daemon(false).processNameSuffix("input").version(1),
+            connection)
+    }
+
+    private fun send(action: Int): Boolean =
+        try { input?.touch(action, fx, fy, downTime) ?: false }
+        catch (e: RemoteException) { input = null; false }
+
+    private fun lift() {
+        if (down) { send(MotionEvent.ACTION_UP); down = false }
+    }
+
+    private fun later(ms: Long) { panel?.postDelayed({ tick() }, ms) }
+
     // 손을 떼면 게임이 멈추므로, 종료 전까지 손가락을 계속 누르고 있음
     private fun tick() {
+        if (!running) { lift(); busy = false; return }
+        busy = true
         val a = aim
-        val old = stroke
-        if (a == null || (old == null && !running)) {
-            busy = running
-            if (running) panel?.postDelayed({ tick() }, 30)
+        if (a == null || input == null) { later(30); return }
+        if (!down) {
+            fx = a.padX; fy = a.padY; target = a.x
+            downTime = SystemClock.uptimeMillis()
+            down = send(MotionEvent.ACTION_DOWN)
+            later(if (down) 30L else 500L)
             return
         }
-        busy = true
-        if (old == null) { fx = a.padX; target = a.x }
         if (abs(a.vel) < 15 * a.s && abs(a.cmd - a.x) < 20 * a.s) target = a.x
         val fresh = System.nanoTime() - a.time < 300_000_000L
-        val want = if (running && fresh) fx + (a.cmd - target) / GAIN else fx
+        val want = if (fresh) fx + (a.cmd - target) / GAIN else fx
         val nx = want.coerceIn(fx - 120 * a.s, fx + 120 * a.s)
             .coerceIn(a.padX - 500 * a.s, a.padX + 500 * a.s)
         target += (nx - fx) * GAIN
-        val path = Path().apply { moveTo(fx, a.padY); lineTo(nx, a.padY) }
-        val next = old?.continueStroke(path, 0, 30, running)
-            ?: GestureDescription.StrokeDescription(path, 0, 30, true)
-        stroke = if (running) next else null
-        fx = nx
-        // 사용자가 화면(종료 버튼)을 누르면 취소되므로, 잠깐 쉬었다가 재개
-        val retry = { stroke = null; panel?.postDelayed({ tick() }, 500); Unit }
-        val ok = dispatchGesture(GestureDescription.Builder().addStroke(next).build(),
-            object : GestureResultCallback() {
-                override fun onCompleted(g: GestureDescription?) { tick() }
-                override fun onCancelled(g: GestureDescription?) { retry() }
-            }, null)
-        if (!ok) retry()
+        fx = nx; fy = a.padY
+        if (send(MotionEvent.ACTION_MOVE)) later(30) else { lift(); later(500) }
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
     override fun onInterrupt() { stopBot() }
-    override fun onDestroy() { stopBot(); instance = null; super.onDestroy() }
+    override fun onDestroy() { stopBot(); lift(); instance = null; super.onDestroy() }
 }
