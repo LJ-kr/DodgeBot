@@ -18,15 +18,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import rikka.shizuku.Shizuku
-import kotlin.math.abs
 
 class BotService : AccessibilityService() {
     companion object { var instance: BotService? = null }
 
     @Volatile var running = false
     @Volatile var aim: Aim? = null
-    private val GAIN = 0.92f   // 손가락 1px당 졸라맨 목표 이동량
-    private var target = 0f   // 게임 속 목표 위치 추정값
     private var fx = 0f
     private var fy = 0f
     private var down = false
@@ -106,22 +103,15 @@ class BotService : AccessibilityService() {
         busy = true
         val a = aim
         if (a == null || input == null) { later(30); return }
+        // 목표 위치에 손가락을 바로 놓음 (누른 상태 유지)
+        fx = a.fingerX; fy = a.padY
         if (!down) {
-            fx = a.padX; fy = a.padY; target = a.x
             downTime = SystemClock.uptimeMillis()
             down = send(MotionEvent.ACTION_DOWN)
             later(if (down) 30L else 500L)
             return
         }
-        if (abs(a.vel) < 15 * a.s && abs(a.cmd - a.x) < 20 * a.s) target = a.x
-        val fresh = System.nanoTime() - a.time < 300_000_000L
-        val want = if (fresh) fx + (a.cmd - target) / GAIN else fx
-        val nx = want.coerceIn(fx - 120 * a.s, fx + 120 * a.s)
-            .coerceIn(a.padX - 430 * a.s, a.padX + 430 * a.s)
-        // 게임은 목표를 경기장 안으로 제한함
-        target = (target + (nx - fx) * GAIN).coerceIn(a.padX - 336 * a.s, a.padX + 336 * a.s)
-        fx = nx; fy = a.padY
-        if (send(MotionEvent.ACTION_MOVE)) later(30) else { lift(); later(500) }
+        if (send(MotionEvent.ACTION_MOVE)) later(16) else { lift(); later(500) }
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}

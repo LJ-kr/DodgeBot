@@ -3,16 +3,16 @@ package com.dodge.bot
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
-/** error: 가야 할 거리(px), padX/padY: 터치 영역 중심, s: 화면 배율 */
-data class Aim(val cmd: Float, val x: Float, val vel: Float, val padX: Float, val padY: Float, val s: Float, val time: Long)
+/** fingerX/padY: 손가락을 놓을 화면 좌표 */
+data class Aim(val fingerX: Float, val padY: Float, val time: Long)
 
 class Brain {
-    // ===== 튜닝 값 (영상 측정치) =====
-    private val A = 0.1f        // 관성: 30fps 한 프레임 뒤 남는 속도
-    private val K = 0.16f       // 목표 위치로 당기는 힘
-    private val BOOST = 1.0f     // 관성을 이기려고 목표를 더 멀리 주는 배율
-    private val LATENCY = 0.08f   // 조작 지연(초)
-    private val HALF = 62f       // 캐릭터+장애물 반폭. 스치면 키우기
+    // ===== 튜닝 값 (플레이 영상 측정 + 시뮬레이션) =====
+    private val FOLLOW = 0.7f    // 한 프레임(1/30초)에 목표까지 가는 비율
+    private val DELAY = 0.2f     // 손가락을 옮긴 뒤 졸라맨이 반응하기까지(초)
+    private val RATIO = 852f     // 손가락 이동 = 졸라맨 이동 * RATIO / 경기장 폭
+    private val HALF = 49f       // 캐릭터+장애물 반폭. 스치면 키우기
+    private val sent = ArrayDeque<Pair<Long, Float>>()   // 보낸 명령 (시각, 목표)
 
     private var lastX = -1f
     private var lastT = 0L
@@ -22,7 +22,7 @@ class Brain {
     private var near: List<List<IntArray>> = emptyList()
     private var goal = -1f        // 직전에 고른 위치 (왔다 갔다 방지)
 
-    fun reset() { lastX = -1f; vel = 0f; fall = 500f; prev = IntArray(0); near = emptyList(); goal = -1f }
+    fun reset() { lastX = -1f; vel = 0f; fall = 500f; prev = IntArray(0); near = emptyList(); goal = -1f; sent.clear() }
 
     fun analyze(buf: ByteBuffer, row: Int, px: Int, w: Int, h: Int): Aim? {
         fun rgb(x: Int, y: Int, c: Int) = buf.get(y * row + x * px + c).toInt() and 255
@@ -96,7 +96,7 @@ class Brain {
                   else blobs.minByOrNull { abs((it.first + it.second) / 2f - lastX) })
         val now = System.nanoTime()
         val dt = ((now - lastT) / 1e9f).coerceIn(0.005f, 0.2f)
-        val x0 = if (lastX < 0) {
+        var x0 = if (lastX < 0) {
             if (me == null) return null
             (me.first + me.second) / 2f
         } else {
@@ -104,6 +104,11 @@ class Brain {
             val seenX = me?.let { (it.first + it.second) / 2f }
             if (seenX != null && abs(seenX - guess) < 60 * s) seenX else guess
         }
+        // 모자와 목도리는 한쪽으로 치우치므로, 몸통 선으로 중심을 보정
+        var sum = 0f; var cnt = 0
+        for (xx in (x0 - 45 * s).toInt().coerceAtLeast(left)..(x0 + 45 * s).toInt().coerceAtMost(right) step 2)
+            for (yy in up(48) until up(34) step 3) if (solid(xx, yy)) { sum += xx; cnt++ }
+        if (cnt in 2..40) x0 = sum / cnt
         if (lastX >= 0) vel = vel * 0.5f + 0.5f * (x0 - lastX) / dt
         lastX = x0; lastT = now
 
@@ -156,7 +161,7 @@ class Brain {
         }
         // 각 위치에서 부딪힘(2) / 아슬아슬(1) / 안전(0)
         val hard = (HALF * s / step).toInt()
-        val soft = ((HALF + 35f) * s / step).toInt()
+        val soft = ((HALF + 30f) * s / step).toInt()
         val risk = Array(frames + 1) { IntArray(n) }
         for (f in 1..frames) for (i in 0 until n) {
             if (!danger[f][i]) continue
@@ -164,27 +169,28 @@ class Brain {
                 risk[f][k] = maxOf(risk[f][k], if (abs(k - i) <= hard) 2 else 1)
         }
 
-        // 5) "먼저 A로 갔다가 다음에 B로" 를 모두 시험해서 가장 오래 사는 길 선택
-        val lo = left + 25 * s; val hi = right - 25 * s
+        // 5) 이미 보낸 명령이 반영되는 구간을 먼저 계산
+        val wait = (DELAY * 30).toInt()
+        val pend = FloatArray(wait + 1) { x0 }
+        for (f in 1..wait) {
+            val at = now + ((f / 30f - DELAY) * 1e9f).toLong()
+            pend[f] = sent.lastOrNull { it.first <= at }?.second ?: x0
+        }
+        // "먼저 A, 다음에 B" 를 모두 시험해서 가장 안전한 길 선택
+        val lo = left + 20 * s; val hi = right - 20 * s
         val spots = mutableListOf<Float>()
         var c = lo
         while (c <= hi) { spots.add(c); c += 24 * s }
         spots.add(hi)
         var best = x0; var bestCost = Float.MAX_VALUE
         var keep = x0; var keepCost = Float.MAX_VALUE
-        for (c1 in spots) for (c2 in spots) {
-            var x = x0; var v = vel / 30f
-            var got = 0   // 이미 먹은 코인 (비트)
+        for (turn in intArrayOf(6, 12, 22)) for (c1 in spots) for (c2 in spots) {
+            var x = x0
             var cost = abs(c1 - x0) / w * 0.5f
+            var got = 0
             for (f in 1..frames) {
-                val goalX = if (f <= 15) c1 else c2
-                if (f / 30f > LATENCY) {
-                    val p = x + v * LATENCY * 30
-                    v = A * v + K * ((p + BOOST * (goalX - p)).coerceIn(left.toFloat(), right.toFloat()) - x)
-                }
-                x += v
-                if (x < left || x > right) { x = x.coerceIn(left.toFloat(), right.toFloat()); v = 0f }
-                // 코인(+100점): 안전한 길 중에서는 먹는 쪽을 선택
+                val g = if (f <= wait) pend[f] else if (f - wait <= turn) c1 else c2
+                x = (x + FOLLOW * (g - x)).coerceIn(left.toFloat(), right.toFloat())
                 for ((k, coin) in coins.withIndex().take(8)) {
                     val cy = coin.second + fall * f / 30f
                     if (got and (1 shl k) == 0 && cy > gy - 120 * s && cy < gy - 30 * s && abs(x - coin.first) < 35 * s) {
@@ -193,20 +199,19 @@ class Brain {
                 }
                 val r = risk[f][((x - left) / step + 0.5f).toInt().coerceIn(0, n - 1)]
                 if (r == 2) { cost += 1000f + (frames - f) * 100f; break }
-                if (r == 1) cost += (frames - f) * 0.05f
-                // 벽에 붙으면 도망갈 곳이 반으로 줄어듦
-                val wall = minOf(x - left, right - x)
-                if (wall < 180 * s) cost += (1f - wall / (180 * s)) * 2f
+                if (r == 1) cost += (frames - f) * 0.07f
             }
-            cost += abs(x - (left + right) / 2f) / w * 60f
+            cost += abs(x - (left + right) / 2f) / w * 40f
             if (cost < bestCost) { bestCost = cost; best = c1 }
             if (abs(c1 - goal) <= 8 * s && cost < keepCost) { keepCost = cost; keep = c1 }
         }
-        // 확실히 더 나은 곳이 있을 때만 목표를 바꿈
-        if (keepCost <= bestCost + 8f) best = keep
+        if (keepCost <= bestCost + 14f) best = keep
         goal = best
-        val p = x0 + vel * LATENCY
-        val cmd = (p + BOOST * (best - p)).coerceIn(left.toFloat(), right.toFloat())
-        return Aim(cmd, x0, vel, (left + right) / 2f, gy + 295 * s, s, now)
+        sent.addLast(now to best)
+        while (sent.size > 30) sent.removeFirst()
+        // 게임은 손가락의 가로 위치를 그대로 따라감
+        val padX = w / 2f
+        val fingerX = (padX + (best - (left + right) / 2f) * RATIO / (right - left)).coerceIn(w * 0.03f, w * 0.97f)
+        return Aim(fingerX, gy + 295 * s, now)
     }
 }
