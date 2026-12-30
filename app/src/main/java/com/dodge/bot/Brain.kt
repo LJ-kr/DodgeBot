@@ -8,10 +8,10 @@ data class Aim(val cmd: Float, val x: Float, val vel: Float, val padX: Float, va
 
 class Brain {
     // ===== 튜닝 값 (영상 측정치) =====
-    private val A = 0.69f        // 관성: 30fps 한 프레임 뒤 남는 속도
-    private val K = 0.021f       // 목표 위치로 당기는 힘
-    private val BOOST = 1.9f     // 관성을 이기려고 목표를 더 멀리 주는 배율
-    private val LATENCY = 0.1f   // 조작 지연(초)
+    private val A = 0.1f        // 관성: 30fps 한 프레임 뒤 남는 속도
+    private val K = 0.16f       // 목표 위치로 당기는 힘
+    private val BOOST = 1.0f     // 관성을 이기려고 목표를 더 멀리 주는 배율
+    private val LATENCY = 0.08f   // 조작 지연(초)
     private val HALF = 62f       // 캐릭터+장애물 반폭. 스치면 키우기
 
     private var lastX = -1f
@@ -203,7 +203,7 @@ class Brain {
             if (abs(c1 - goal) <= 8 * s && cost < keepCost) { keepCost = cost; keep = c1 }
         }
         // 확실히 더 나은 곳이 있을 때만 목표를 바꿈
-        if (keepCost <= bestCost + 1f) best = keep
+        if (keepCost <= bestCost + 8f) best = keep
         goal = best
         val p = x0 + vel * LATENCY
         val cmd = (p + BOOST * (best - p)).coerceIn(left.toFloat(), right.toFloat())

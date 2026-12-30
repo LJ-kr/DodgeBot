@@ -25,7 +25,7 @@ class BotService : AccessibilityService() {
 
     @Volatile var running = false
     @Volatile var aim: Aim? = null
-    private val GAIN = 1.0f   // 손가락 1px당 졸라맨 목표 이동량
+    private val GAIN = 0.92f   // 손가락 1px당 졸라맨 목표 이동량
     private var target = 0f   // 게임 속 목표 위치 추정값
     private var fx = 0f
     private var fy = 0f
@@ -117,8 +117,9 @@ class BotService : AccessibilityService() {
         val fresh = System.nanoTime() - a.time < 300_000_000L
         val want = if (fresh) fx + (a.cmd - target) / GAIN else fx
         val nx = want.coerceIn(fx - 120 * a.s, fx + 120 * a.s)
-            .coerceIn(a.padX - 500 * a.s, a.padX + 500 * a.s)
-        target += (nx - fx) * GAIN
+            .coerceIn(a.padX - 430 * a.s, a.padX + 430 * a.s)
+        // 게임은 목표를 경기장 안으로 제한함
+        target = (target + (nx - fx) * GAIN).coerceIn(a.padX - 336 * a.s, a.padX + 336 * a.s)
         fx = nx; fy = a.padY
         if (send(MotionEvent.ACTION_MOVE)) later(30) else { lift(); later(500) }
     }
