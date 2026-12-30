@@ -15,6 +15,7 @@ class CaptureService : Service() {
     private var projection: MediaProjection? = null
     private val thread = HandlerThread("cap").apply { start() }
     private val brain = Brain()
+    private val learner by lazy { Learner(this, brain) }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -43,7 +44,14 @@ class CaptureService : Service() {
             if (bot != null && bot.running) {
                 val pl = img.planes[0]
                 brain.analyze(pl.buffer, pl.rowStride, pl.pixelStride, img.width, img.height)?.let { bot.aim = it }
-            } else brain.reset()
+                learner.frame({
+                    val full = android.graphics.Bitmap.createBitmap(pl.rowStride / pl.pixelStride, img.height,
+                        android.graphics.Bitmap.Config.ARGB_8888)
+                    pl.buffer.rewind()
+                    full.copyPixelsFromBuffer(pl.buffer)
+                    full
+                }, brain.groundY, brain.scale)
+            } else { brain.reset(); learner.stopped() }
             img.close()
         }, handler)
         return START_NOT_STICKY

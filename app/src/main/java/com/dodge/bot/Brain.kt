@@ -8,10 +8,10 @@ data class Aim(val fingerX: Float, val padY: Float, val time: Long)
 
 class Brain {
     // ===== 튜닝 값 (플레이 영상 측정 + 시뮬레이션) =====
-    private val FOLLOW = 0.7f    // 한 프레임(1/30초)에 목표까지 가는 비율
-    private val DELAY = 0.2f     // 손가락을 옮긴 뒤 졸라맨이 반응하기까지(초)
+    // 학습으로 바뀌는 값: HALF, FOLLOW, DELAY, SOFT, CENTER, HYS
+    @Volatile var params = floatArrayOf(49f, 0.7f, 0.2f, 0.07f, 40f, 14f)
+    var groundY = 0; var scale = 1f
     private val RATIO = 852f     // 손가락 이동 = 졸라맨 이동 * RATIO / 경기장 폭
-    private val HALF = 49f       // 캐릭터+장애물 반폭. 스치면 키우기
     private val sent = ArrayDeque<Pair<Long, Float>>()   // 보낸 명령 (시각, 목표)
 
     private var lastX = -1f
@@ -81,6 +81,10 @@ class Brain {
                 coins.add((x1 + x2 + 1) * cell / 2f to (y1 + y2 + 1) * cell / 2f)
         }
         fun solid(x: Int, y: Int) = dark(x, y) && !mask[(y / cell).coerceAtMost(ch - 1) * cw + x / cell]
+
+        groundY = gy; scale = s
+        val p = params
+        val HALF = p[0]; val FOLLOW = p[1]; val DELAY = p[2]
 
         // 2) 졸라맨 위치: 머리 높이에서 이전 위치와 가장 가까운 덩어리
         val blobs = mutableListOf<Pair<Int, Int>>()
@@ -199,13 +203,13 @@ class Brain {
                 }
                 val r = risk[f][((x - left) / step + 0.5f).toInt().coerceIn(0, n - 1)]
                 if (r == 2) { cost += 1000f + (frames - f) * 100f; break }
-                if (r == 1) cost += (frames - f) * 0.07f
+                if (r == 1) cost += (frames - f) * p[3]
             }
-            cost += abs(x - (left + right) / 2f) / w * 40f
+            cost += abs(x - (left + right) / 2f) / w * p[4]
             if (cost < bestCost) { bestCost = cost; best = c1 }
             if (abs(c1 - goal) <= 8 * s && cost < keepCost) { keepCost = cost; keep = c1 }
         }
-        if (keepCost <= bestCost + 14f) best = keep
+        if (keepCost <= bestCost + p[5]) best = keep
         goal = best
         sent.addLast(now to best)
         while (sent.size > 30) sent.removeFirst()
